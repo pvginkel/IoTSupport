@@ -11,7 +11,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from croniter import croniter
@@ -435,11 +435,17 @@ class RotationService:
     def get_dashboard_status(self) -> dict[str, Any]:
         """Get device dashboard status grouped by health category.
 
+        Active devices are graded by the age of their credential
+        (``secret_created_at``): it falls due at the first ROTATION_CRON tick
+        after it was issued. A stuck device cannot reset that clock by
+        rebooting, so it ages into critical whatever state it waits in.
+
         Groups devices into:
-        - inactive: devices with active=False (checked first, before state-based grouping)
-        - healthy: active devices in OK, QUEUED, or PENDING states
-        - warning: active TIMEOUT devices, under critical threshold days
-        - critical: active TIMEOUT devices, at or over critical threshold days
+        - inactive: devices with active=False (checked first, before grading)
+        - critical: credential at least rotation_critical_threshold_days past due,
+          in any state
+        - warning: TIMEOUT, PENDING past rotation_timeout_seconds, or OK past due
+        - healthy: everything else, such as a device QUEUED in the current cycle
 
         Returns:
             Dict with healthy, warning, critical, inactive device lists and counts
@@ -482,15 +488,12 @@ class RotationService:
                 inactive.append(device_data)
                 continue
 
-            # Categorize active devices by rotation state
-            if device.rotation_state == RotationState.TIMEOUT.value:
-                # TIMEOUT devices go to warning or critical based on time
-                if days_since is not None and days_since >= threshold_days:
-                    critical.append(device_data)
-                else:
-                    warning.append(device_data)
+            category = self._grade_active_device(device, now, threshold_days)
+            if category == "critical":
+                critical.append(device_data)
+            elif category == "warning":
+                warning.append(device_data)
             else:
-                # OK, QUEUED, PENDING are all healthy
                 healthy.append(device_data)
 
         return {
@@ -505,3 +508,47 @@ class RotationService:
                 "inactive": len(inactive),
             },
         }
+
+    def _grade_active_device(
+        self, device: Device, now: datetime, threshold_days: int
+    ) -> str:
+        """Grade an active device as healthy, warning or critical.
+
+        Args:
+            device: Active device to grade
+            now: Current UTC time
+            threshold_days: Days past due at which a device is critical
+
+        Returns:
+            "healthy", "warning" or "critical"
+        """
+        # The credential falls due at the first CRON tick after it was issued;
+        # a device that predates the stamp got its first secret at creation.
+        # Without a schedule nothing is ever due.
+        due: datetime | None = None
+        if self.config.rotation_cron:
+            issued_at = device.secret_created_at or device.created_at
+            due = croniter(self.config.rotation_cron, issued_at).get_next(datetime)
+
+        if due is not None and now >= due + timedelta(days=threshold_days):
+            return "critical"
+
+        state = device.rotation_state
+        if state == RotationState.TIMEOUT.value:
+            return "warning"
+
+        # A PENDING device past the timeout is stuck by definition
+        if (
+            state == RotationState.PENDING.value
+            and device.last_rotation_attempt_at is not None
+            and (now - device.last_rotation_attempt_at).total_seconds()
+            > self.config.rotation_timeout_seconds
+        ):
+            return "warning"
+
+        # An OK device past due was not queued by the cycle that was due
+        if state == RotationState.OK.value and due is not None and now >= due:
+            return "warning"
+
+        # QUEUED, PENDING within the timeout, or OK not yet due
+        return "healthy"

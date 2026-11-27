@@ -102,10 +102,11 @@ def get_dashboard(
 ) -> Any:
     """Get device dashboard grouped by health status.
 
-    Returns devices categorized as:
-    - healthy: OK, QUEUED, or PENDING states
-    - warning: TIMEOUT state, under critical threshold
-    - critical: TIMEOUT state, at or over critical threshold
+    Active devices are graded by the age of their credential, due at the
+    first ROTATION_CRON tick after it was issued:
+    - critical: at least the critical threshold days past due, in any state
+    - warning: TIMEOUT, PENDING past the rotation timeout, or OK past due
+    - healthy: everything else
     """
     start_time = time.perf_counter()
     status = "success"

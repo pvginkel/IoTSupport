@@ -309,7 +309,7 @@
             "type": "object"
           },
           "critical": {
-            "description": "Devices in critical state (TIMEOUT, over critical threshold)",
+            "description": "Active devices whose credential is at least the critical threshold days past due",
             "items": {
               "$ref": "#/components/schemas/DashboardResponseSchema.57872a8.DashboardDeviceSchema"
             },
@@ -317,7 +317,7 @@
             "type": "array"
           },
           "healthy": {
-            "description": "Devices in healthy state (OK, QUEUED, PENDING)",
+            "description": "Active devices neither in warning nor critical",
             "items": {
               "$ref": "#/components/schemas/DashboardResponseSchema.57872a8.DashboardDeviceSchema"
             },
@@ -333,7 +333,7 @@
             "type": "array"
           },
           "warning": {
-            "description": "Devices in warning state (TIMEOUT, under critical threshold)",
+            "description": "Active devices in TIMEOUT, PENDING past the rotation timeout, or OK with a credential past due",
             "items": {
               "$ref": "#/components/schemas/DashboardResponseSchema.57872a8.DashboardDeviceSchema"
             },
@@ -4886,7 +4886,7 @@
     },
     "/api/rotation/dashboard": {
       "get": {
-        "description": "Returns devices categorized as: - healthy: OK, QUEUED, or PENDING states - warning: TIMEOUT state, under critical threshold - critical: TIMEOUT state, at or over critical threshold",
+        "description": "Active devices are graded by the age of their credential, due at the first ROTATION_CRON tick after it was issued: - critical: at least the critical threshold days past due, in any state - warning: TIMEOUT, PENDING past the rotation timeout, or OK past due - healthy: everything else",
         "operationId": "get__api_rotation_dashboard",
         "parameters": [],
         "responses": {

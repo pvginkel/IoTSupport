@@ -58,6 +58,11 @@ Automatic rotation of device OAuth2 credentials:
    - Publishes to `iotsupport/<client_id>/rotation`
    - Device fetches new credentials on notification
 
+5. **Dashboard Health** - Each active device is graded by its credential's age:
+   - A credential falls due at the first `ROTATION_CRON` tick after `secret_created_at`
+   - Critical once it is `ROTATION_CRITICAL_THRESHOLD_DAYS` (default 7) past due, in any state
+   - Warning for a TIMEOUT device, a PENDING one past the rotation timeout, or an OK one past due
+
 ### Device-Facing API (/iot)
 
 Authenticated endpoints for devices:
@@ -142,6 +147,7 @@ Management endpoints for administrators:
 | `WIFI_PASSWORD` | WiFi password for provisioning | (secret) |
 | `ROTATION_CRON` | Rotation schedule | `0 8 * * 6#1` (first Sat 8am) |
 | `ROTATION_TIMEOUT_SECONDS` | Rotation timeout | `300` |
+| `ROTATION_CRITICAL_THRESHOLD_DAYS` | Days past due before the dashboard marks a device critical | `7` |
 | `BASEURL` | Backend base URL for provisioning | `https://iot.local` |
 | `ASSETS_DIR` | Legacy firmware directory, read only by the one-time filesystem-to-S3 migration command | `/data/firmware` |
 | `THUMBNAIL_STORAGE_PATH` | CAS thumbnail directory — a local, regenerable cache (defaults to `<tempdir>/iotsupport-thumbnails`) | `/tmp/iotsupport-thumbnails` |

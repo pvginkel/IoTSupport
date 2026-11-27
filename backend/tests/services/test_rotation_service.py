@@ -3,10 +3,12 @@
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
+import pytest
+from croniter import croniter
 from flask import Flask
 
 from app.core_exceptions import ExternalServiceException
-from app.models.device import RotationState
+from app.models.device import Device, RotationState
 from app.services.container import ServiceContainer
 
 
@@ -649,7 +651,7 @@ class TestRotationServiceDashboard:
     def test_dashboard_healthy_states(
         self, app: Flask, container: ServiceContainer
     ) -> None:
-        """Test dashboard groups OK, QUEUED, PENDING as healthy."""
+        """Test OK, QUEUED and PENDING devices with a fresh credential are healthy."""
         with app.app_context():
             model_service = container.device_model_service()
             model = model_service.create_device_model(code="dash1", name="Dashboard Test")
@@ -689,7 +691,7 @@ class TestRotationServiceDashboard:
     def test_dashboard_warning_timeout_under_threshold(
         self, app: Flask, container: ServiceContainer, test_app_settings
     ) -> None:
-        """Test dashboard classifies TIMEOUT under threshold as warning."""
+        """Test a TIMEOUT device whose credential is not yet critical is warning."""
         with app.app_context():
             model_service = container.device_model_service()
             model = model_service.create_device_model(code="dash2", name="Dashboard Test 2")
@@ -725,7 +727,7 @@ class TestRotationServiceDashboard:
     def test_dashboard_critical_timeout_over_threshold(
         self, app: Flask, container: ServiceContainer, test_app_settings
     ) -> None:
-        """Test dashboard classifies TIMEOUT over threshold as critical."""
+        """Test a TIMEOUT device whose credential is long past due is critical."""
         with app.app_context():
             model_service = container.device_model_service()
             model = model_service.create_device_model(code="dash3", name="Dashboard Test 3")
@@ -743,7 +745,9 @@ class TestRotationServiceDashboard:
 
                 device = device_service.create_device(device_model_id=model.id, config="{}")
                 device.rotation_state = RotationState.TIMEOUT.value
-                # More than threshold days ago
+                # A five-month-old credential is far past due on a monthly CRON
+                device.secret_created_at = datetime.utcnow() - timedelta(days=150)
+                # The days column still counts from the last completed rotation
                 threshold_days = test_app_settings.rotation_critical_threshold_days
                 device.last_rotation_completed_at = datetime.utcnow() - timedelta(
                     days=threshold_days + 1
@@ -786,9 +790,8 @@ class TestRotationServiceDashboard:
                 rotation_service = container.rotation_service()
                 result = rotation_service.get_dashboard_status()
 
-                # With no last_rotation_completed_at, days_since is None
-                # The logic checks days_since >= threshold, which fails if None
-                # So it goes to warning
+                # A fresh credential keeps TIMEOUT at warning; with no
+                # completed rotation the days column is empty
                 assert result["counts"]["warning"] == 1
                 assert result["counts"]["critical"] == 0
                 assert result["warning"][0]["days_since_rotation"] is None
@@ -820,6 +823,223 @@ class TestRotationServiceDashboard:
                 result = rotation_service.get_dashboard_status()
 
                 assert result["healthy"][0]["device_model_code"] == "thermo_v1"
+
+
+def _create_dashboard_device(
+    container: ServiceContainer, model_id: int, state: RotationState
+) -> Device:
+    """Create an active device in the given rotation state, credential issued now."""
+    keycloak_service = container.keycloak_admin_service()
+    with patch.object(
+        keycloak_service,
+        "create_client",
+        return_value=MagicMock(client_id="test", secret="test-secret"),
+    ), patch.object(
+        keycloak_service,
+        "update_client_metadata",
+    ):
+        device = container.device_service().create_device(
+            device_model_id=model_id, config="{}"
+        )
+    device.rotation_state = state.value
+    return device
+
+
+def _category_of(result: dict, key: str) -> str:
+    """Return the dashboard category holding the device with this key."""
+    for category in ("healthy", "warning", "critical", "inactive"):
+        if any(d["key"] == key for d in result[category]):
+            return category
+    raise AssertionError(f"device {key} not on the dashboard")
+
+
+class TestRotationServiceDashboardGrading:
+    """Tests for grading active devices by their credential's age (IS-20)."""
+
+    @pytest.mark.parametrize(
+        "state",
+        [
+            RotationState.OK,
+            RotationState.QUEUED,
+            RotationState.PENDING,
+            RotationState.TIMEOUT,
+        ],
+    )
+    def test_credential_past_critical_threshold_is_critical_in_any_state(
+        self, app: Flask, container: ServiceContainer, state: RotationState
+    ) -> None:
+        """Test a stalled fleet shows critical whatever state a device waits in."""
+        with app.app_context():
+            model = container.device_model_service().create_device_model(
+                code=f"grade_{state.value.lower()}", name="Grading"
+            )
+            device = _create_dashboard_device(container, model.id, state)
+            # Recently attempted, so a PENDING device is not merely stuck
+            device.last_rotation_attempt_at = datetime.utcnow()
+            device.secret_created_at = datetime.utcnow() - timedelta(days=150)
+            container.db_session().flush()
+
+            result = container.rotation_service().get_dashboard_status()
+
+            assert _category_of(result, device.key) == "critical"
+
+    def test_queued_since_october_with_june_credential_is_critical(
+        self, app: Flask, container: ServiceContainer
+    ) -> None:
+        """Test the IS-20 case: QUEUED for weeks, last rotated five months ago."""
+        with app.app_context():
+            model = container.device_model_service().create_device_model(
+                code="woonkamer", name="Intercom"
+            )
+            device = _create_dashboard_device(container, model.id, RotationState.QUEUED)
+            rotated_at = datetime.utcnow() - timedelta(days=173)
+            device.secret_created_at = rotated_at
+            device.last_rotation_completed_at = rotated_at
+            container.db_session().flush()
+
+            result = container.rotation_service().get_dashboard_status()
+
+            assert _category_of(result, device.key) == "critical"
+            assert result["counts"]["healthy"] == 0
+
+    def test_pending_past_rotation_timeout_is_warning(
+        self, app: Flask, container: ServiceContainer, test_app_settings
+    ) -> None:
+        """Test a PENDING device past the rotation timeout is stuck."""
+        with app.app_context():
+            model = container.device_model_service().create_device_model(
+                code="grade_stuck", name="Grading"
+            )
+            device = _create_dashboard_device(container, model.id, RotationState.PENDING)
+            device.last_rotation_attempt_at = datetime.utcnow() - timedelta(
+                seconds=test_app_settings.rotation_timeout_seconds + 60
+            )
+            container.db_session().flush()
+
+            result = container.rotation_service().get_dashboard_status()
+
+            assert _category_of(result, device.key) == "warning"
+
+    def test_pending_within_rotation_timeout_is_healthy(
+        self, app: Flask, container: ServiceContainer
+    ) -> None:
+        """Test a PENDING device still inside the timeout is healthy."""
+        with app.app_context():
+            model = container.device_model_service().create_device_model(
+                code="grade_pending", name="Grading"
+            )
+            device = _create_dashboard_device(container, model.id, RotationState.PENDING)
+            device.last_rotation_attempt_at = datetime.utcnow() - timedelta(seconds=10)
+            container.db_session().flush()
+
+            result = container.rotation_service().get_dashboard_status()
+
+            assert _category_of(result, device.key) == "healthy"
+
+    def test_past_due_under_threshold_warns_ok_but_not_queued(
+        self, app: Flask, container: ServiceContainer
+    ) -> None:
+        """Test an OK device the cycle skipped warns, a QUEUED one waits healthy."""
+        with app.app_context():
+            model = container.device_model_service().create_device_model(
+                code="grade_due", name="Grading"
+            )
+            ok = _create_dashboard_device(container, model.id, RotationState.OK)
+            queued = _create_dashboard_device(container, model.id, RotationState.QUEUED)
+            # On an hourly CRON, a 90-minute-old credential is under 90 minutes past due
+            issued_at = datetime.utcnow() - timedelta(minutes=90)
+            ok.secret_created_at = issued_at
+            queued.secret_created_at = issued_at
+            container.db_session().flush()
+
+            rotation_service = container.rotation_service()
+            with patch.object(rotation_service.config, "rotation_cron", "0 * * * *"):
+                result = rotation_service.get_dashboard_status()
+
+            assert _category_of(result, ok.key) == "warning"
+            assert _category_of(result, queued.key) == "healthy"
+
+    def test_critical_threshold_counts_days_past_due(
+        self, app: Flask, container: ServiceContainer, test_app_settings
+    ) -> None:
+        """Test critical starts threshold days after the due date, not after issue."""
+        with app.app_context():
+            model = container.device_model_service().create_device_model(
+                code="grade_edge", name="Grading"
+            )
+            over = _create_dashboard_device(container, model.id, RotationState.OK)
+            under = _create_dashboard_device(container, model.id, RotationState.OK)
+            threshold = timedelta(days=test_app_settings.rotation_critical_threshold_days)
+            now = datetime.utcnow()
+            # On an hourly CRON the due date is the next full hour after issue
+            over.secret_created_at = now - threshold - timedelta(hours=2)
+            under.secret_created_at = now - threshold + timedelta(hours=2)
+            container.db_session().flush()
+
+            rotation_service = container.rotation_service()
+            with patch.object(rotation_service.config, "rotation_cron", "0 * * * *"):
+                result = rotation_service.get_dashboard_status()
+
+            assert _category_of(result, over.key) == "critical"
+            assert _category_of(result, under.key) == "warning"
+
+    def test_credential_not_yet_due_is_healthy(
+        self, app: Flask, container: ServiceContainer
+    ) -> None:
+        """Test an OK device whose credential is not yet due is healthy."""
+        with app.app_context():
+            model = container.device_model_service().create_device_model(
+                code="grade_fresh", name="Grading"
+            )
+            device = _create_dashboard_device(container, model.id, RotationState.OK)
+            rotation_service = container.rotation_service()
+            # Issued exactly on the last tick, so it falls due on the next one
+            device.secret_created_at = croniter(
+                rotation_service.config.rotation_cron, datetime.utcnow()
+            ).get_prev(datetime)
+            container.db_session().flush()
+
+            result = rotation_service.get_dashboard_status()
+
+            assert _category_of(result, device.key) == "healthy"
+
+    def test_without_cron_nothing_falls_due(
+        self, app: Flask, container: ServiceContainer
+    ) -> None:
+        """Test with no ROTATION_CRON only TIMEOUT and stuck PENDING warn."""
+        with app.app_context():
+            model = container.device_model_service().create_device_model(
+                code="grade_nocron", name="Grading"
+            )
+            ok = _create_dashboard_device(container, model.id, RotationState.OK)
+            timeout = _create_dashboard_device(container, model.id, RotationState.TIMEOUT)
+            ok.secret_created_at = datetime.utcnow() - timedelta(days=150)
+            timeout.secret_created_at = datetime.utcnow() - timedelta(days=150)
+            container.db_session().flush()
+
+            rotation_service = container.rotation_service()
+            with patch.object(rotation_service.config, "rotation_cron", None):
+                result = rotation_service.get_dashboard_status()
+
+            assert _category_of(result, ok.key) == "healthy"
+            assert _category_of(result, timeout.key) == "warning"
+
+    def test_missing_secret_stamp_grades_from_creation(
+        self, app: Flask, container: ServiceContainer
+    ) -> None:
+        """Test a device without secret_created_at is graded from its creation."""
+        with app.app_context():
+            model = container.device_model_service().create_device_model(
+                code="grade_nostamp", name="Grading"
+            )
+            device = _create_dashboard_device(container, model.id, RotationState.OK)
+            device.secret_created_at = None
+            device.created_at = datetime.utcnow() - timedelta(days=150)
+            container.db_session().flush()
+
+            result = container.rotation_service().get_dashboard_status()
+
+            assert _category_of(result, device.key) == "critical"
 
 
 class TestRotationServiceMqttNotification:

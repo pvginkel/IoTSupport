@@ -83,15 +83,20 @@ class DashboardResponseSchema(BaseModel):
 
     healthy: list[DashboardDeviceSchema] = Field(
         ...,
-        description="Devices in healthy state (OK, QUEUED, PENDING)",
+        description="Active devices neither in warning nor critical",
     )
     warning: list[DashboardDeviceSchema] = Field(
         ...,
-        description="Devices in warning state (TIMEOUT, under critical threshold)",
+        description=(
+            "Active devices in TIMEOUT, PENDING past the rotation timeout, "
+            "or OK with a credential past due"
+        ),
     )
     critical: list[DashboardDeviceSchema] = Field(
         ...,
-        description="Devices in critical state (TIMEOUT, over critical threshold)",
+        description=(
+            "Active devices whose credential is at least the critical threshold days past due"
+        ),
     )
     inactive: list[DashboardDeviceSchema] = Field(
         ...,
