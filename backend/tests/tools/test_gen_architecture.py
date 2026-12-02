@@ -417,3 +417,15 @@ class TestArtifactGeneration:
         with pytest.raises(genarch.GeneratorError) as exc:
             genarch.generate_artifact(dataset, projection, partial, warn=_silent)
         assert "doorbell_receiver" in str(exc.value)
+
+
+class TestDefaultDatasetUrl:
+    """A manual run reads the same published dataset CI does."""
+
+    def test_default_is_the_url_jenkinsfile_architecture_passes(self) -> None:
+        """DEFAULT_DATASET_URL equals Jenkinsfile.architecture's --dataset-url."""
+        import re
+
+        jenkinsfile = (_REPO_ROOT.parent / "Jenkinsfile.architecture").read_text()
+        urls = re.findall(r"--dataset-url\s+(\S+)", jenkinsfile)
+        assert urls == [genarch.DEFAULT_DATASET_URL]

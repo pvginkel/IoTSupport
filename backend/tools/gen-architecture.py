@@ -49,7 +49,7 @@ IOTSUPPORT_NS = uuid.UUID("b3f2c1a0-7d4e-5b6a-9c8d-1e2f3a4b5c6d")
 SCHEMA_VERSION = "0.1"
 PRODUCER = "iotsupport-app"
 
-DEFAULT_DATASET_URL = "https://architecture.webathome.org/api/dataset"
+DEFAULT_DATASET_URL = "https://architecture.webathome.org/data/v0.1/architecture.json"
 
 
 # --------------------------------------------------------------------------- #
