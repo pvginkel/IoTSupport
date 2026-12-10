@@ -4,6 +4,10 @@ repos:
   - url: https://github.com/pvginkel/IoTSupportSpecs
     path: IoTSupportSpecs
     shared: true
+  # The deploy repo: the Jenkinsfile pins the iotsupport-app and iotsupport-ui images
+  # into IotDeploy, which Argo CD syncs to prd. Declared so that track_build.py finds
+  # its clone and follows a push's roll (ANS-440).
+  - url: https://github.com/pvginkel/IotDeploy
 
 capabilities:
   github: rw

@@ -5,6 +5,9 @@
     },
     {
       "path": "../IoTSupportSpecs"
+    },
+    {
+      "path": "../IotDeploy"
     }
   ],
   "tasks": {
